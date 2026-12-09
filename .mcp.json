@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "touchdesigner": {
+      "type": "stdio",
+      "command": "cmd",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "touchdesigner-mcp-server@2.3.0",
+        "--stdio"
+      ],
+      "env": {}
+    }
+  }
+}

@@ -1,0 +1,14 @@
+# TouchDesigner project files: the working .toe embeds the MediaPipe models (~190MB),
+# so it is rebuilt from bootstrap.toe + td/build_network.py instead of committed.
+*.toe
+!bootstrap.toe
+Backup/
+CrashAutoSave*
+
+# Third-party components, downloaded by setup.ps1
+td/mcp_webserver_base.tox
+td/import_modules.py
+td/modules/
+td/mediapipe/
+
+__pycache__/
