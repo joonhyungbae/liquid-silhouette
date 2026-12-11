@@ -6,6 +6,7 @@
 uniform float uTime;
 uniform vec4 uFlow;    // x = fall speed (uv/frame), y = drip variation, z = wobble (px), w = strand freq
 uniform vec4 uLife;    // x = decay per frame, y = deposit strength, z = viscosity smear (0..1), w = gravity bias toward bottom
+uniform vec4 uIdle;    // x = idle amount (0..1, from experience.py), y = drip density (0..1), z = drip lanes
 
 out vec4 fragColor;
 
@@ -29,6 +30,9 @@ void main()
 	float strand = pow(n, 3.0) * 3.0;                    // a few fast strands, most slow
 	float fall = uFlow.x * mix(1.0, strand, uFlow.y);
 	fall *= 1.0 + uLife.w * (1.0 - uv.y);                // falls faster lower down (gravity feel)
+	// idle: each drip lane runs at its own steady speed so drops travel the full height
+	float idleLane = floor(uv.x * max(uIdle.z, 1.0));
+	fall = mix(fall, uFlow.x * (1.4 + 1.6 * hash(idleLane * 5.37)) * (1.0 + uLife.w * (1.0 - uv.y)), uIdle.x);
 
 	float wob = (noise1(uv.y * 25.0 + uTime * 1.3 + col) - 0.5) * uFlow.z;
 	vec2 src = uv + vec2(wob * texel.x, fall);           // sample above -> content moves down
@@ -42,5 +46,20 @@ void main()
 
 	vec4 cur = texture(sTD2DInputs[1], uv) * uLife.y;
 	vec4 c = cur + prev * (1.0 - cur.a);                 // person "over" the dripping history
+
+	// idle: when nobody is there, occasional drops seep in from the top edge and run down,
+	// so the screen stays alive and invites people closer
+	if (uIdle.x > 0.0 && uv.y > 0.975)
+	{
+		float lanes = max(uIdle.z, 1.0);
+		float lane = floor(uv.x * lanes);
+		float inLane = 1.0 - smoothstep(0.15, 0.35, abs(fract(uv.x * lanes) - 0.5));
+		float rate = 0.12 + hash(lane * 7.13) * 0.25;                      // drops per second for this lane
+		float cycle = floor(uTime * rate + hash(lane));
+		float laneOn = step(1.0 - uIdle.y, hash(lane * 3.1 + cycle * 17.7)); // only some lanes drip each cycle
+		float pulse = 1.0 - smoothstep(0.0, 0.06, fract(uTime * rate + hash(lane)));
+		float e = inLane * laneOn * pulse * uIdle.x;
+		c = mix(c, vec4(vec3(0.5), 1.0), e * 0.9);
+	}
 	fragColor = TDOutputSwizzle(c);
 }

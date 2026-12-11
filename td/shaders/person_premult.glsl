@@ -4,6 +4,7 @@
 // face) so the flow is visible inside the body; uDye.z mixes the real photo back in.
 uniform vec4 uMask; // x = mask low, y = mask high
 uniform vec4 uDye;  // x = pattern scale, y = time, z = photo mix (0 = no real image), w = pattern contrast
+uniform vec4 uCrop; // single-person crop: x = left u, y = right u, z = enable (0/1), w = edge softness (u)
 
 out vec4 fragColor;
 
@@ -37,6 +38,10 @@ void main()
 {
 	vec2 uv = vUV.st;
 	float m = smoothstep(uMask.x, uMask.y, texture(sTD2DInputs[1], uv).r);
+
+	// keep only the chosen person's column range (set by experience.py)
+	float keep = smoothstep(uCrop.x - uCrop.w, uCrop.x, uv.x) * (1.0 - smoothstep(uCrop.y, uCrop.y + uCrop.w, uv.x));
+	m *= mix(1.0, keep, uCrop.z);
 
 	vec2 p = uv * vec2(uTD2DInfos[0].res.z / uTD2DInfos[0].res.w, 1.0) * uDye.x;
 	float d = fbm(p + vec2(0.0, uDye.y * 0.15) + fbm(p * 0.5 - uDye.y * 0.05));

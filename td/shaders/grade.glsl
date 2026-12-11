@@ -3,7 +3,7 @@
 uniform vec4 uBgTop;   // rgb = background colour at top
 uniform vec4 uBgBot;   // rgb = background colour at bottom, w = backlight glow behind figure
 uniform vec4 uPost;    // x = exposure, y = bloom amount, z = vignette, w = film grain
-uniform vec4 uMisc;    // x = chromatic aberration (px), y = time
+uniform vec4 uMisc;    // x = chromatic aberration (px), y = time, z = idle amount, w = idle breathing strength
 
 out vec4 fragColor;
 
@@ -32,7 +32,9 @@ void main()
 	vec3 bg = mix(uBgBot.rgb, uBgTop.rgb, smoothstep(0.0, 1.0, uv.y));
 	float aspect = uTD2DInfos[0].res.z / uTD2DInfos[0].res.w;
 	float glow = exp(-dot(dir * vec2(aspect, 1.3), dir * vec2(aspect, 1.3)) * 3.0);
-	bg += uBgTop.rgb * glow * uBgBot.w * 4.0;
+	// idle: the backlight slowly breathes (≈6 s cycle) to draw people in
+	float breath = 1.0 + uMisc.z * uMisc.w * (0.5 + 0.5 * sin(uMisc.y * 1.05));
+	bg += uBgTop.rgb * glow * uBgBot.w * 4.0 * breath;
 
 	vec3 col = bg * (1.0 - lg.a) + liquid;
 	col += texture(sTD2DInputs[1], uv).rgb * uPost.y;

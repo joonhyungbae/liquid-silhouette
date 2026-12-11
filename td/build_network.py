@@ -8,24 +8,30 @@ td/mediapipe/toxes (torinmb/mediapipe-touchdesigner v0.6.1) if they are missing.
 Re-running deletes and rebuilds only the nodes this script owns; current
 control values are kept across rebuilds.
 
-Chain:
-  MediaPipe mask -> mask_lag (temporal smoothing) -> person_glsl (dye-filled silhouette)
-  -> melt_sim (feedback drip) -> melt_blur / melt_blur_wide -> liquid_look (chrome shading)
-  -> bloom -> grade (background, tonemap, vignette, grain) -> out1
+Chain (portrait 720x1280, vertical "digital mirror"):
+  MediaPipe video/mask -> cam_video / cam_mask (landscape webcam -> portrait crop/rotate)
+  -> mask_lag (temporal smoothing) -> person_glsl (dye-filled silhouette, single-person crop)
+  -> melt_sim (feedback drip + idle drops) -> melt_blur / melt_blur_wide -> liquid_look (chrome shading)
+  -> bloom -> grade (background, tonemap, vignette, grain, idle breathing) -> out1
+Experience flow:
+  mask -> presence_small -> presence_analyze (column coverage) -> presence_cols
+  -> experience (Execute DAT running td/experience.py every frame) -> exp_state (values the shaders read)
 """
 
 P = op('/project1')
 SHADERS = 'td/shaders/'
-W, H = 1280, 720
+W, H = 720, 1280          # portrait. Non-Commercial licence caps at 1280 on the long side.
 
 # keep user-tuned control values across rebuilds
 _saved = {}
 if P.op('controls'):
     _saved = {p.name: p.eval() for p in P.op('controls').customPars if not p.isPulse}
 
-GLSL_NODES = ['mask_lag', 'person_glsl', 'melt_sim', 'liquid_look', 'grade']
+GLSL_NODES = ['cam_video', 'cam_mask', 'mask_lag', 'person_glsl', 'melt_sim', 'liquid_look', 'grade']
 OWNED = ['controls', 'video', 'mask', 'mask_fb', 'person', 'melt_fb', 'melt_blur',
-         'melt_blur_wide', 'bloom', 'out1'] + GLSL_NODES + [g + '_pixel' for g in GLSL_NODES]
+         'melt_blur_wide', 'bloom', 'out1',
+         'presence_small', 'presence_analyze', 'presence_cols', 'exp_state', 'experience',
+         ] + GLSL_NODES + [g + '_pixel' for g in GLSL_NODES]
 for n in OWNED:
     o = P.op(n)
     if o:
@@ -69,13 +75,39 @@ if P.op('mcp_webserver_base'):
 
 # ---------------------------------------------------------------- controls
 ctl = place(P.create(baseCOMP, 'controls'), 0, 400)
+TOGGLES = {
+    # page: [(name, label, default)] -- appended before the sliders of that page
+    'Experience': [('Auto', 'Auto Experience Flow', True),
+                   ('Singleperson', 'Single Person Only', True)],
+}
 PAGES = {
-    'Melt': [
+    'Experience': [
         # name, label, default, min, max
+        ('Holdtime', 'Hold Time (s)', 1.5, 0.0, 10.0),
+        ('Melttime', 'Melt Time (s)', 8.0, 1.0, 60.0),
+        ('Solidstart', 'Solidity at Start', 1.0, 0.0, 1.0),
+        ('Solidend', 'Solidity at End', 0.12, 0.0, 1.0),
+        ('Enterdelay', 'Enter Delay (s)', 0.5, 0.0, 5.0),
+        ('Leavedelay', 'Leave Delay (s)', 1.5, 0.0, 10.0),
+        ('Draindecay', 'Drain Decay (after leaving)', 0.965, 0.9, 1.0),
+        ('Idledelay', 'Idle Delay (s)', 3.0, 0.0, 30.0),
+        ('Idledrips', 'Idle Drip Density', 0.35, 0.0, 1.0),
+        ('Idlelanes', 'Idle Drip Lanes', 24.0, 4.0, 80.0),
+        ('Breath', 'Idle Backlight Breathing', 0.8, 0.0, 3.0),
+        ('Presence', 'Presence Threshold', 0.02, 0.0, 0.3),
+        ('Colthresh', 'Column Threshold', 0.05, 0.0, 0.5),
+        ('Cropmargin', 'Single-Person Margin', 0.05, 0.0, 0.3),
+    ],
+    'Camera': [
+        ('Zoom', 'Zoom', 1.0, 0.5, 3.0),
+        ('Offsetx', 'Offset X', 0.0, -0.5, 0.5),
+        ('Offsety', 'Offset Y', 0.0, -0.5, 0.5),
+    ],
+    'Melt': [
         ('Speed', 'Fall Speed', 0.004, 0.0, 0.02),
         ('Drip', 'Drip Variation', 0.85, 0.0, 1.0),
         ('Wobble', 'Wobble (px)', 1.5, 0.0, 8.0),
-        ('Strands', 'Strand Frequency', 90.0, 10.0, 400.0),
+        ('Strands', 'Strand Frequency', 60.0, 10.0, 400.0),
         ('Decay', 'Decay', 0.995, 0.9, 1.0),
         ('Deposit', 'Body Solidity', 0.25, 0.0, 1.0),
         ('Viscosity', 'Viscosity', 0.45, 0.0, 1.0),
@@ -126,6 +158,16 @@ COLORS = {
 pages = {}
 for pname, specs in PAGES.items():
     pg = pages[pname] = ctl.appendCustomPage(pname)
+    for name, label, d in TOGGLES.get(pname, []):
+        p = pg.appendToggle(name, label=label)[0]
+        p.default = d
+        p.val = _saved.get(name, d)
+    if pname == 'Camera':
+        p = pg.appendMenu('Camrotate', label='Camera Rotation')[0]
+        p.menuNames = ['0', '90', '180', '270']
+        p.menuLabels = ['0 (landscape, centre crop)', '90', '180', '270']
+        p.default = '0'
+        p.val = _saved.get('Camrotate', '0')
     for name, label, d, lo, hi in specs:
         p = pg.appendFloat(name, label=label)[0]
         p.default = d
@@ -141,6 +183,11 @@ pages['Melt'].appendPulse('Reset', label='Reset Melt')
 
 def C(name):
     return "op('controls').par.%s" % name
+
+
+def E(chan):
+    """Value written each frame by td/experience.py."""
+    return "op('exp_state')['%s']" % chan
 
 
 # ---------------------------------------------------------------- helpers
@@ -189,10 +236,51 @@ def blur(name, src, size_expr, x, y):
 mp = P.op('MediaPipe')
 seg = P.op('image_segmentation')
 
-video = place(P.create(nullTOP, 'video'), 700, 200)
-video.inputConnectors[0].connect(mp.outputConnectors[8])   # MediaPipe video out
-mask = place(P.create(nullTOP, 'mask'), 700, 0)
-mask.inputConnectors[0].connect(seg.outputConnectors[1])    # selfie_mask
+# landscape webcam -> portrait (centre crop, or rotation for a sideways-mounted camera)
+CAM_XF = ["float(op('controls').par.Camrotate.menuIndex)", C('Zoom'), C('Offsetx'), C('Offsety')]
+cam_video = glsl('cam_video', 'cam_orient.glsl', 550, 300, [mp.outputConnectors[8]], fmt='rgba8fixed')
+set_uniforms(cam_video, [('uXf', CAM_XF)])
+cam_mask = glsl('cam_mask', 'cam_orient.glsl', 550, 0, [seg.outputConnectors[1]], fmt='r16float')
+set_uniforms(cam_mask, [('uXf', CAM_XF)])
+video = place(P.create(nullTOP, 'video'), 750, 300)
+video.inputConnectors[0].connect(cam_video)
+mask = place(P.create(nullTOP, 'mask'), 750, 0)
+mask.inputConnectors[0].connect(cam_mask)
+
+# ---------------------------------------------------------------- experience flow
+# presence: average mask coverage of each screen column (low-res, cheap)
+small = place(P.create(resolutionTOP, 'presence_small'), 750, -300)
+small.inputConnectors[0].connect(mask)
+small.par.outputresolution = 'custom'
+small.par.resolutionw, small.par.resolutionh = 180, 320
+an = place(P.create(analyzeTOP, 'presence_analyze'), 950, -300)
+an.inputConnectors[0].connect(small)
+an.par.op = 'average'
+an.par.analyzechannel = 'red'
+an.par.scope = 'columns'
+cols = place(P.create(toptoCHOP, 'presence_cols'), 1150, -300)
+cols.par.top = an.name
+
+exp_state = place(P.create(constantCHOP, 'exp_state'), 1350, -300)
+EXP_CHANS = ['deposit', 'speedmul', 'decay', 'idle', 'crop0', 'crop1', 'cropon',
+             'present', 'phase', 'tin', 'coverage']
+exp_state.seq.const.numBlocks = len(EXP_CHANS)
+for i, ch in enumerate(EXP_CHANS):
+    setattr(exp_state.par, 'const%dname' % i, ch)
+exp_state.par.const0value = 1.0
+exp_state.par.const2value = 0.995
+exp_state.par.const5value = 1.0
+
+experience = place(P.create(executeDAT, 'experience'), 1350, -500)
+for d in experience.docked:
+    d.destroy()
+if hasattr(experience.par, 'syncfile'):
+    experience.par.file = 'td/experience.py'
+    experience.par.syncfile = True
+else:                               # fallback: copy the script text in
+    experience.text = open(project.folder + '/td/experience.py', encoding='utf-8').read()
+experience.par.framestart = True
+experience.par.active = True
 
 # temporal mask smoothing (feedback)
 mask_fb = place(P.create(feedbackTOP, 'mask_fb'), 900, -150)
@@ -206,6 +294,7 @@ person_glsl = glsl('person_glsl', 'person_premult.glsl', 1200, 100, [video, mask
 set_uniforms(person_glsl, [
     ('uMask', [C('Masklow'), C('Maskhigh'), 0, 0]),
     ('uDye', [C('Dyescale'), 'absTime.seconds', C('Photomix'), C('Dyecontrast')]),
+    ('uCrop', [E('crop0'), E('crop1'), E('cropon'), 0.03]),
 ])
 person = place(P.create(nullTOP, 'person'), 1400, 100)
 person.inputConnectors[0].connect(person_glsl)
@@ -219,8 +308,9 @@ fb.par.format = 'rgba16float'
 fb.par.reset.expr = C('Reset')
 set_uniforms(sim, [
     ('uTime', ['absTime.seconds', 0, 0, 0]),
-    ('uFlow', [C('Speed'), C('Drip'), C('Wobble'), C('Strands')]),
-    ('uLife', [C('Decay'), C('Deposit'), C('Viscosity'), C('Gravity')]),
+    ('uFlow', [C('Speed') + ' * ' + E('speedmul'), C('Drip'), C('Wobble'), C('Strands')]),
+    ('uLife', [E('decay'), E('deposit'), C('Viscosity'), C('Gravity')]),
+    ('uIdle', [E('idle'), C('Idledrips'), C('Idlelanes'), 0]),
 ])
 
 # ---------------------------------------------------------------- liquid shading
@@ -248,7 +338,7 @@ set_uniforms(grade, [
     ('uBgTop', [C('Bgtopr'), C('Bgtopg'), C('Bgtopb'), 0]),
     ('uBgBot', [C('Bgbotr'), C('Bgbotg'), C('Bgbotb'), C('Backlight')]),
     ('uPost', [C('Exposure'), C('Bloom'), C('Vignette'), C('Grain')]),
-    ('uMisc', [C('Chroma'), 'absTime.seconds', 0, 0]),
+    ('uMisc', [C('Chroma'), 'absTime.seconds', E('idle'), C('Breath')]),
 ])
 
 out = place(P.create(nullTOP, 'out1'), 2800, 100)
